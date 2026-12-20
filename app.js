@@ -166,7 +166,19 @@ function viewLeave() {
   }
   const legend = '<div class="legend">' + d.colleagues.map(c => `<span class="chip">${dot(c.color)}<span>${nm(c.name)}</span></span>`).join('') + '</div>';
   return `<div class="nav"><button class="arrow" id="mPrev" ${m === 0 ? 'disabled' : ''} aria-label="Προηγούμενος μήνας">‹</button><div class="title">${MONTHS[m]} ${y}</div><button class="arrow" id="mNext" ${m === 11 ? 'disabled' : ''} aria-label="Επόμενος μήνας">›</button></div>
-    ${monthSelect('mSel')}<div class="wk" style="margin-top:10px">${cells}</div>${det}<div class="card"><b>Υπόμνημα</b>${legend}</div>`;
+    ${monthSelect('mSel')}<div class="wk" style="margin-top:10px">${cells}</div>${det}<div class="card"><b>Υπόμνημα</b>${legend}</div>${leaveBalances(d.colleagues)}`;
+}
+function leaveBalances(people) {
+  if (!people.some(c => c.leaveBalance)) return '';
+  const n = people.length;
+  const value = v => Number.isFinite(v) ? String(v).replace('.', ',') : '—';
+  const rows = people.map((c, i) => `<tr><th scope="row">${i + 1}. ${esc(c.name)}</th>
+    <td>${value(c.leaveBalance?.regular)}</td><td>${value(c.leaveBalance?.short)}</td></tr>`).join('');
+  return `<div class="card"><table class="balances">
+    <caption>Πραγματικά υπόλοιπα αδειών</caption>
+    <thead><tr><th scope="col">Συνάδελφοι (${n})</th><th scope="col">Κ</th><th scope="col">Β</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="note">Κ Κανονική άδεια · Β Βραχεία άδεια<br>Υπόλοιπα σε ημέρες</div></div>`;
 }
 function groupOf(code) {
   const c = norm(code);

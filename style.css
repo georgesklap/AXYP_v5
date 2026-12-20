@@ -78,3 +78,10 @@ table.owed td.n span { display:inline-block; min-width:52px; border-radius:8px; 
 .srow .sl + .sl { border-top:1px solid var(--soft); }
 .srow .sl.none { color:var(--mute); font-weight:400; }
 .srow .badge { font-size:15px; }
+.balances { width:100%; border-collapse:collapse; font-size:16px; }
+.balances caption { text-align:left; color:var(--blue); font-size:20px; font-weight:700; }
+.balances th, .balances td { padding:9px 3px; border-bottom:1px solid var(--soft); }
+.balances thead th { font-size:14px; color:var(--mute); border-bottom:2px solid var(--line); }
+.balances th:first-child { text-align:left; overflow-wrap:anywhere; }
+.balances tbody th { font-weight:600; }
+.balances td { text-align:center; min-width:3em; font-weight:800; font-variant-numeric:tabular-nums; }
