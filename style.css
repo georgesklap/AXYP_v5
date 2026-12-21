@@ -96,3 +96,7 @@ table.owed td.n span { display:inline-block; min-width:52px; border-radius:8px; 
 .top .iconbtn {flex:0 0 auto}
 
 .days7 button.holiday b {color:#b42318}
+/* v2.1: ενημέρωση εφαρμογής και διακριτική ένδειξη έκδοσης */
+.upd { background:#E8F0FE; border:1px solid #8AB4F8; color:#0B2E6B; border-radius:12px; padding:8px 12px; font-size:14px; margin-bottom:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.upd button { margin-left:auto; font:inherit; font-weight:700; padding:4px 12px; border-radius:8px; border:1px solid #0B2E6B; background:#011D69; color:#fff; }
+.ver { text-align:center; color:var(--mute); font-size:11px; opacity:.7; padding:14px 0 4px; }

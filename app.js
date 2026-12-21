@@ -1,8 +1,9 @@
-/* ΑΞΥΠ — εφαρμογή μόνο προβολής.
- * Διαβάζει ΕΝΑ κρυπτογραφημένο αρχείο (data/axyp.json) που δημοσιεύει το Excel.
+/* ΑΞΥΠ — εφαρμογή μόνο προβολής (έκδοση 2.1).
+ * Διαβάζει τα κρυπτογραφημένα αρχεία ετών (data/axyp-ΕΤΟΣ.json, λίστα στο data/years.json) που δημοσιεύει το Excel.
  * Δεν κάνει κανέναν υπολογισμό ρεπό, νυχτερινών ή πενθημέρων: εμφανίζει τις τιμές του Excel.
  * Κρυπτογράφηση: PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC). */
 'use strict';
+const APP_VERSION = '2.1.0';      /* ίδια τιμή στα version.json, sw.js και index.html (?v=) */
 const LEGACY_URL = 'data/axyp.json';
 const INDEX_URL = 'data/years.json';
 const INDEX_FMT = 'axyp-years-1';
@@ -18,7 +19,7 @@ const CODE_DESC = { 'Κ':'Κανονική άδεια', 'Β':'Βραχεία ά�
   'Π':'Πρωί', 'Α':'Απόγευμα', 'Ν':'Νύχτα', 'Ρ':'Ρεπό', 'ΧΡ':'Χρωστούμενο ρεπό', 'Α/Α':'Αδιάθετο', 'Α/Δ':'Αδιάθετο' };
 const LEAVE_CODES = ['Κ','Β','ΑΝ','ΑΙΜ','ΕΙΔ','ΓΟΝ'];
 
-const S = { env:null, data:null, keys:null, offline:false, years:[], year:null, url:null, tab:'leave', month:0, selDay:null, weekStart:0, nyx:'nights' };
+const S = { env:null, data:null, keys:null, offline:false, failed:false, newVersion:null, years:[], year:null, url:null, tab:'leave', month:0, selDay:null, weekStart:0, nyx:'nights' };
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = c => String(c || '').trim().toLocaleUpperCase('el-GR');
@@ -107,6 +108,14 @@ async function fetchEnvelope(requested,id) {
   }
   return {...f,year,url,years,offline,id};
 }
+/* σημείωση στην κορυφή: χωρίς σύνδεση ή αποτυχημένη ανανέωση (εμφανίζονται αποθηκευμένα δεδομένα) */
+function staleNote() {
+  if (!S.offline) return '';
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  return online
+    ? '<div class="offline">Η ανανέωση απέτυχε — εμφανίζεται η τελευταία αποθηκευμένη δημοσίευση. Πατήστε ⟳ για νέα προσπάθεια.</div>'
+    : '<div class="offline">Χωρίς σύνδεση — εμφανίζεται η τελευταία αποθηκευμένη δημοσίευση.</div>';
+}
 async function verified(f,keys) {
   const d=await decryptEnvelope(f.obj,keys);
   if (!validData(d,f.year)) throw Error('data');
@@ -139,6 +148,10 @@ async function start(requested = S.years.length ? S.year : null) {
     try { await openData(f,keys); }
     catch (e) {
       if (id!==sequence) return;
+      if (e.message==='changed') {   /* τα αποθηκευμένα κλειδιά μένουν μέχρι να δοθεί σωστά ο νέος κωδικός */
+        S.keys=null; S.data=null;
+        return lockScreen('Ο κοινός κωδικός της εφαρμογής άλλαξε. Πληκτρολογήστε τον νέο κωδικό.', f);
+      }
       if (!S.data && e.message==='badkey') return lockScreen('Ελέγξτε τον κωδικό.', f);
       throw e;
     }
@@ -154,6 +167,7 @@ async function openData(f,keys) {
   try { d=await verified(f,keys); }
   catch (e) {
     if (f.cached) throw e;
+    if (e.message==='badkey' && keys.salt && f.obj.kdf.salt!==keys.salt) throw Error('changed');   /* νέος κοινός κωδικός */
     try { f={...f,...await fetchJson(f.url,envelope,true)}; d=await verified(f,keys); }
     catch (_) { throw e; }
   }
@@ -190,7 +204,7 @@ function lockScreen(note,f) {
     ${note ? '<p class="msg err" style="padding:6px">' + esc(note) + '</p>' : ''}
     <form id="lf"><input type="password" id="pw" autocomplete="current-password" required>
     <label><input type="checkbox" id="rem" checked> Να θυμάται αυτή η συσκευή</label>
-    <button class="primary" id="go">Είσοδος</button></form><p class="msg err" id="lerr" style="padding:8px"></p></div>`);
+    <button class="primary" id="go">Είσοδος</button></form><p class="msg err" id="lerr" style="padding:8px"></p></div>`+versionLine());
   $('#lf').onsubmit = async ev => {
     ev.preventDefault();
     const btn = $('#go'); btn.disabled = true; btn.textContent = 'Έλεγχος…'; $('#lerr').textContent = '';
@@ -241,8 +255,8 @@ function provisionalNote() {
 }
 function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
-  const off = (S.offline ? '<div class="offline">Χωρίς σύνδεση — εμφανίζεται η τελευταία αποθηκευμένη δημοσίευση.</div>' : '') + provisionalNote();
-  show(off + ({ leave:viewLeave, shifts:viewShifts, nights:viewNights, owed:viewOwed })[S.tab]());
+  const off = updateNote() + staleNote() + provisionalNote();
+  show(off + ({ leave:viewLeave, shifts:viewShifts, nights:viewNights, owed:viewOwed })[S.tab]() + versionLine());
   bind();
 
 }
@@ -335,7 +349,32 @@ function viewOwed() {
   return `${monthSelect('mSel')}<div class="card" style="padding:6px 8px"><table class="owed"><thead><tr><th>Συνάδελφος</th><th class="n">Μήνας</th><th class="n">Σύνολο</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="note"><b>Μήνας</b>: νέα οφειλόμενα ρεπό που δημιουργήθηκαν μέσα στον μήνα.<br><b>Σύνολο</b>: όσα οφείλονται στο τέλος του μήνα, αφού αφαιρεθούν τα ΧΡ (+ οφείλει η Υπηρεσία, − δόθηκαν ΧΡ προκαταβολικά).<br>* περίπτωση προς έλεγχο στο Excel · — ο μήνας δεν έχει καταχωρίσεις.</div>`;
 }
+/* ---------------- ενημέρωση εφαρμογής ---------------- */
+const versionLine = () => `<div class="ver">έκδοση εφαρμογής ${APP_VERSION}</div>`;
+function updateNote() {
+  if (!S.newVersion) return '';
+  const t = S.newVersion === 'νέα' ? 'Η εφαρμογή ενημερώθηκε στο παρασκήνιο.' : `Υπάρχει νέα έκδοση της εφαρμογής (${esc(S.newVersion)}).`;
+  return `<div class="upd">${t} <button id="updNow">Ανανέωση</button></div>`;
+}
+function cmpVer(a,b) { const x=String(a).split('.').map(Number), y=String(b).split('.').map(Number); for (let i=0;i<3;i++) { if ((x[i]||0)!==(y[i]||0)) return (x[i]||0)-(y[i]||0); } return 0; }
+let swReg = null;
+async function checkVersion() {
+  try {
+    if (swReg) swReg.update().catch(()=>{});
+    const r = await fetch('version.json?t=' + Date.now(), {cache:'no-store'});
+    if (!r.ok) return;
+    const v = (await r.json()).version;
+    if (typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v) && cmpVer(v, APP_VERSION) > 0 && S.newVersion !== v) { S.newVersion = v; if (S.data) render(); }
+  } catch (_) {}
+}
+async function applyUpdate() {
+  const b = document.getElementById('updNow'); if (b) { b.disabled = true; b.textContent = 'Ενημέρωση…'; }
+  try { if (swReg) await swReg.update(); } catch (_) {}
+  try { for (const k of await caches.keys()) if (k.startsWith('axyp-shell-')) await caches.delete(k); } catch (_) {}   /* τα δεδομένα (axyp-data) μένουν */
+  location.reload();
+}
 function bind() {
+  const u = document.getElementById('updNow'); if (u) u.onclick = applyUpdate;
   const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = f; };
   on('mPrev', () => { S.month = Math.max(0, S.month - 1); render(); });
   on('mNext', () => { S.month = Math.min(11, S.month + 1); render(); });
@@ -353,14 +392,22 @@ function wire() {
     if (S.tab === 'shifts' && S.selDay != null) S.weekStart = S.selDay - wdOf(S.selDay);
     document.querySelectorAll('.modal').forEach(x => x.remove()); render(); window.scrollTo(0, 0);
   });
-  $('#btnRefresh').onclick = () => start();
+  $('#btnRefresh').onclick = () => { checkVersion(); start(); };
   $('#btnLock').onclick = async () => {
     if (!confirm('Να ξεχάσει αυτή η συσκευή τον κωδικό; Θα χρειαστεί να τον πληκτρολογήσετε ξανά.')) return;
     ++sequence; S.keys=null; S.data=null; $('#yearBox').hidden=true; $('#tabs').hidden=true; show(''); await forgetKeys(); start();
   };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.data) start(); });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkVersion(); if (S.data) start(); } });
+  window.addEventListener('online', () => { checkVersion(); if (S.data) start(); });
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js?v=' + APP_VERSION, {updateViaCache:'none'}).then(r => { swReg = r; }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {   /* νέα έκδοση εγκαταστάθηκε στο παρασκήνιο */
+      if (hadController && !S.newVersion) { S.newVersion = 'νέα'; if (S.data) render(); }
+    });
+  }
   start();
+  checkVersion();
 }
 if (typeof document !== 'undefined') wire();
-if (typeof module !== 'undefined') module.exports = { deriveKeys, decryptEnvelope, validData, defaultYear, FMT, S };   /* για δοκιμές σε Node */
+if (typeof module !== 'undefined') module.exports = { deriveKeys, decryptEnvelope, validData, defaultYear, cmpVer, FMT, APP_VERSION, S };   /* για δοκιμές σε Node */
