@@ -85,3 +85,14 @@ table.owed td.n span { display:inline-block; min-width:52px; border-radius:8px; 
 .balances th:first-child { text-align:left; overflow-wrap:anywhere; }
 .balances tbody th { font-weight:600; }
 .balances td { text-align:center; min-width:3em; font-weight:800; font-variant-numeric:tabular-nums; }
+
+.year select { font-size:15px; font-weight:700; padding:4px 6px; border:1px solid var(--line); border-radius:8px; background:#fff; color:inherit; }
+.prov { margin:8px 0; padding:8px 10px; border-radius:8px; background:#fff4d6; border:1px solid #e0b84a; color:#5a4300; font-size:14px; }
+.top:has(#yearBox:not([hidden])) { gap:6px; padding-left:8px; padding-right:8px; }
+.top:has(#yearBox:not([hidden])) .brand span { display:none; }      /* με επιλογή έτους: μόνο το εικονίδιο, για να χωρούν όλα */
+.year { flex:0 0 auto; }
+.pub {min-width:0;overflow-wrap:anywhere;font-size:12px}
+
+.top .iconbtn {flex:0 0 auto}
+
+.days7 button.holiday b {color:#b42318}

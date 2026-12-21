@@ -3,8 +3,12 @@
  * Δεν κάνει κανέναν υπολογισμό ρεπό, νυχτερινών ή πενθημέρων: εμφανίζει τις τιμές του Excel.
  * Κρυπτογράφηση: PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC). */
 'use strict';
-const DATA_URL = 'data/axyp.json';
-const SCHEMA = 1;
+const LEGACY_URL = 'data/axyp.json';
+const INDEX_URL = 'data/years.json';
+const INDEX_FMT = 'axyp-years-1';
+const yearUrl = y => 'data/axyp-' + y + '.json';
+const FMT = 'axyp-enc-1';            // μορφή ΑΞΥΠ: τα δεδομένα των δύο εφαρμογών δεν μπερδεύονται
+const SCHEMAS = [1, 2];
 const MONTHS = ['Ιανουάριος','Φεβρουάριος','Μάρτιος','Απρίλιος','Μάιος','Ιούνιος','Ιούλιος','Αύγουστος','Σεπτέμβριος','Οκτώβριος','Νοέμβριος','Δεκέμβριος'];
 const MONTHS_GEN = ['Ιανουαρίου','Φεβρουαρίου','Μαρτίου','Απριλίου','Μαΐου','Ιουνίου','Ιουλίου','Αυγούστου','Σεπτεμβρίου','Οκτωβρίου','Νοεμβρίου','Δεκεμβρίου'];
 const MON_SHORT = ['Ιαν','Φεβ','Μαρ','Απρ','Μάι','Ιουν','Ιουλ','Αυγ','Σεπ','Οκτ','Νοε','Δεκ'];
@@ -14,7 +18,7 @@ const CODE_DESC = { 'Κ':'Κανονική άδεια', 'Β':'Βραχεία ά�
   'Π':'Πρωί', 'Α':'Απόγευμα', 'Ν':'Νύχτα', 'Ρ':'Ρεπό', 'ΧΡ':'Χρωστούμενο ρεπό', 'Α/Α':'Αδιάθετο', 'Α/Δ':'Αδιάθετο' };
 const LEAVE_CODES = ['Κ','Β','ΑΝ','ΑΙΜ','ΕΙΔ','ΓΟΝ'];
 
-const S = { env:null, data:null, keys:null, offline:false, tab:'leave', month:0, selDay:null, weekStart:0, nyx:'nights' };
+const S = { env:null, data:null, keys:null, offline:false, years:[], year:null, url:null, tab:'leave', month:0, selDay:null, weekStart:0, nyx:'nights' };
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = c => String(c || '').trim().toLocaleUpperCase('el-GR');
@@ -32,9 +36,9 @@ async function deriveKeys(password, saltB64, iterations) {
   return { enc, mac, salt:saltB64, iterations };
 }
 async function decryptEnvelope(env, keys) {
-  if (!env || env.format !== 'axyp-enc-1' || env.cipher !== 'AES-256-CBC' || env.mac !== 'HMAC-SHA256') throw new Error('format');
+  if (!env || env.format !== FMT || env.cipher !== 'AES-256-CBC' || env.mac !== 'HMAC-SHA256') throw new Error('format');
   const iv = b64(env.iv), ct = b64(env.ct), tag = b64(env.tag);
-  const macInput = concat(new TextEncoder().encode('axyp-enc-1:' + env.kdf.iterations + ':'), b64(env.kdf.salt), iv, ct);
+  const macInput = concat(new TextEncoder().encode(FMT + ':' + env.kdf.iterations + ':'), b64(env.kdf.salt), iv, ct);
   const ok = await crypto.subtle.verify('HMAC', keys.mac, tag, macInput);
   if (!ok) throw new Error('badkey');
   const plain = await crypto.subtle.decrypt({ name:'AES-CBC', iv }, keys.enc, ct);
@@ -49,55 +53,140 @@ const loadKeys = () => idbOp('readonly', st => st.get('keys')).catch(() => null)
 const forgetKeys = () => idbOp('readwrite', st => st.delete('keys')).catch(() => null);
 
 /* ---------------- φόρτωση δεδομένων ---------------- */
-async function fetchEnvelope() {
-  S.offline = false;
+/* δίκτυο πρώτα (χωρίς cache του browser)· αντίγραφο ανά αρχείο για χρήση χωρίς σύνδεση */
+let sequence = 0;
+async function remember(url, obj, id) {
   try {
-    const r = await fetch(DATA_URL + '?t=' + Date.now(), { cache:'no-store' });
-    if (r.status === 404) return { missing:true };
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const txt = await r.text();
-    try { const c = await caches.open('axyp-data'); await c.put(DATA_URL, new Response(txt, { headers:{ 'Content-Type':'application/json' } })); } catch (e) {}
-    return { env:JSON.parse(txt) };
-  } catch (e) {
-    try { const c = await caches.open('axyp-data'); const m = await c.match(DATA_URL); if (m) { S.offline = true; return { env:JSON.parse(await m.text()) }; } } catch (e2) {}
-    return { error:e };
+    const cache = await caches.open('axyp-data');
+    if (id === sequence) await cache.put(url, new Response(JSON.stringify(obj), {headers:{'Content-Type':'application/json'}}));
+  } catch (_) {}
+}
+async function fetchJson(url, check, cacheOnly=false) {
+  if (!cacheOnly) try {
+    const r = await fetch(url + '?t=' + Date.now(), {cache:'no-store'});
+    if (r.ok) {
+      const obj = await r.json();
+      if (check(obj)) return {obj, cached:false};
+    }
+  } catch (_) {}
+  const r = await (await caches.open('axyp-data')).match(url);
+  if (r) {
+    const obj = await r.json();
+    if (check(obj)) return {obj, cached:true};
+  }
+  throw Error('unavailable');
+}
+function defaultYear(years) {
+  const now=new Date().getFullYear();
+  return years.reduce((a,b)=>Math.abs(a-now)<=Math.abs(b-now)?a:b);
+}
+function envelope(e) { return e && e.format === FMT && e.kdf && e.kdf.salt && e.ct && e.tag && e.iv; }
+async function fetchEnvelope(requested,id) {
+  let years=S.years, offline=false;
+  try {
+    const ix=await fetchJson(INDEX_URL, i => i && i.format===INDEX_FMT && Array.isArray(i.years) &&
+      i.years.length && i.years.every(y => Number.isInteger(+y) && +y>=1900 && +y<=9999));
+    years=[...new Set(ix.obj.years.map(Number))].sort((a,b)=>a-b);
+    offline=ix.cached;
+    if (!offline) await remember(INDEX_URL,ix.obj,id);
+  } catch (_) { offline=years.length>0; }
+  const year=requested || (years.length ? defaultYear(years) : null);
+  if (requested && !years.includes(requested)) years=[...years,requested].sort((a,b)=>a-b);
+  const url=year ? yearUrl(year) : LEGACY_URL;
+  let f;
+  try { f=await fetchJson(url,envelope); }
+  catch(e) {
+    if(requested || !years.length) throw e;
+    const choices=[...years].sort((a,b)=>Math.abs(a-new Date().getFullYear())-Math.abs(b-new Date().getFullYear()));
+    for(const y of choices) {
+      if(y===year) continue;
+      try { return {...await fetchJson(yearUrl(y),envelope,true),year:y,url:yearUrl(y),years,offline:true,id}; } catch (_) {}
+    }
+    const legacy=await fetchJson(LEGACY_URL,envelope,true);
+    return {...legacy,year:null,url:LEGACY_URL,years:[],offline:true,id};
+  }
+  return {...f,year,url,years,offline,id};
+}
+async function verified(f,keys) {
+  const d=await decryptEnvelope(f.obj,keys);
+  if (!validData(d,f.year)) throw Error('data');
+  if (!f.cached) await remember(f.url,f.obj,f.id);
+  return d;
+}
+function prefetchYears(f,keys) {
+  for (const year of f.years) if (year!==S.year) {
+    const url=yearUrl(year);
+    fetchJson(url,envelope).then(r=>verified({...r,url,year,id:f.id},keys)).catch(()=>{});
   }
 }
-function validData(d) {
-  if (!d || d.schema !== SCHEMA || !Array.isArray(d.colleagues) || !d.colleagues.length) return false;
+function validData(d,year=null) {
+  if (!d || !SCHEMAS.includes(d.schema) || !Array.isArray(d.colleagues) || !d.colleagues.length) return false;
   const n = d.colleagues.length;
   return ['leave','shifts','nights','pent','owed'].every(k => Array.isArray(d[k]) && d[k].length === n) &&
+    (!year || d.year === year) && Number.isInteger(d.year) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(d.publishedAt) &&
+    d.firstDate===d.year+'-01-01' && d.dayCount===(Date.UTC(d.year+1,0,1)-Date.UTC(d.year,0,1))/86400000 && d.colleagues.every(c=>c && typeof c.name==='string') &&
+    ['nights','pent'].every(k=>d[k].every(r=>r && r.months?.length===12 && r.colors?.length===12)) &&
     d.leave.every(a => a.length === d.dayCount) && d.shifts.every(a => a.length === d.dayCount) && d.owed.every(a => a.length === 12);
 }
-async function start() {
-  $('#main').innerHTML = '<div class="msg">Φόρτωση…</div>';
-  const f = await fetchEnvelope();
-  if (f.missing) { show('<div class="msg">Δεν υπάρχουν ακόμη δημοσιευμένα δεδομένα.<br>Θα εμφανιστούν μετά την πρώτη ΔΗΜΟΣΙΕΥΣΗ από το Excel.</div>'); return; }
-  if (f.error) { show('<div class="msg err">Δεν ήταν δυνατή η φόρτωση των δεδομένων.<br>Ελέγξτε τη σύνδεση και πατήστε ⟳.</div>'); return; }
-  S.env = f.env;
-  if (!S.keys) {
-    const k = await loadKeys();
-    if (k && k.salt === S.env.kdf.salt && k.iterations === S.env.kdf.iterations) S.keys = k;
+async function start(requested = S.years.length ? S.year : null) {
+  const id=++sequence;
+  if (!S.data) show('<div class="msg">Φόρτωση…</div>');
+  try {
+    const f=await fetchEnvelope(requested,id);
+    const keys=S.keys || await loadKeys();
+    if (id!==sequence) return;
+    if (!keys) return lockScreen('', f);
+    try { await openData(f,keys); }
+    catch (e) {
+      if (id!==sequence) return;
+      if (!S.data && e.message==='badkey') return lockScreen('Ελέγξτε τον κωδικό.', f);
+      throw e;
+    }
+  } catch (_) {
+    if (id!==sequence) return;
+    if (S.data) { yearPicker(S.year); render(); }
+    else { show(''); $('#tabs').hidden=true; $('#pub').textContent=''; }
+    $('#main').insertAdjacentHTML('afterbegin','<div class="msg err">Μη διαθέσιμα δεδομένα '+(requested || '')+'. Δοκιμάστε ξανά.</div>');
   }
-  if (!S.keys) { lockScreen(); return; }
-  try { await openData(); }
-  catch (e) { S.keys = null; await forgetKeys(); lockScreen(e.message === 'badkey' ? 'Ο κωδικός άλλαξε. Πληκτρολογήστε τον νέο κωδικό.' : ''); }
 }
-async function openData() {
-  const d = await decryptEnvelope(S.env, S.keys);
-  if (!validData(d)) throw new Error('data');
-  const first = S.data == null;
-  S.data = d;
+async function openData(f,keys) {
+  let d;
+  try { d=await verified(f,keys); }
+  catch (e) {
+    if (f.cached) throw e;
+    try { f={...f,...await fetchJson(f.url,envelope,true)}; d=await verified(f,keys); }
+    catch (_) { throw e; }
+  }
+  if (f.id!==sequence) return false;
+  const first=!S.data || S.year!==d.year;
+  Object.assign(S,{data:d,year:d.year,years:f.years,url:f.url,env:f.obj,keys,offline:f.offline||f.cached});
+  document.querySelectorAll('.modal').forEach(m=>m.remove());
+  if (!S.offline) prefetchYears(f,keys);
   const dt = d.publishedAt.replace('T', ' ').split(/[- :]/);
   $('#pub').innerHTML = 'Τελευταία δημοσίευση:<br><b>' + dt[2] + '/' + dt[1] + '/' + dt[0] + ' ' + dt[3] + ':' + dt[4] + '</b>';
   $('#tabs').hidden = false;
+  yearPicker(d.year);
   if (first) initPositions();
-  render();
+  render(); return true;
 }
-function lockScreen(note) {
+/* επιλογή έτους (αυτόματη λίστα από το data/years.json) */
+function yearPicker(cur) {
+  const box = $('#yearBox'); if (!box) return;
+  if (!S.years.length) { box.textContent=String(cur); box.hidden=false; return; }
+  box.hidden = false;
+  box.innerHTML = '<select id="ySel" aria-label="Έτος">' + S.years.map(y => `<option value="${y}"${y === cur ? ' selected' : ''}>${y}</option>`).join('') + '</select>';
+  $('#ySel').onchange = e => { const select=e.target, y=+select.value;
+    select.querySelector('[disabled]')?.remove();
+    const current=new Option(String(S.year),'',false,true);
+    current.disabled=true;
+    select.add(current);
+    start(y); };
+}
+function lockScreen(note,f) {
   $('#tabs').hidden = true; $('#pub').textContent = '';
+  const yb = $('#yearBox'); if (yb) { yb.hidden = true; yb.innerHTML = ''; }
   show(`<div class="lock"><img src="icons/icon-192.png" alt="ΑΞΥΠ"><h2>Κωδικός πρόσβασης</h2>
-    <p class="note">Πληκτρολογήστε τον κοινό κωδικό των συναδέλφων ΑΞΥΠ.</p>
+    <p class="note">Πληκτρολογήστε τον κοινό κωδικό της εφαρμογής ΑΞΥΠ.</p>
     ${note ? '<p class="msg err" style="padding:6px">' + esc(note) + '</p>' : ''}
     <form id="lf"><input type="password" id="pw" autocomplete="current-password" required>
     <label><input type="checkbox" id="rem" checked> Να θυμάται αυτή η συσκευή</label>
@@ -107,10 +196,11 @@ function lockScreen(note) {
     const btn = $('#go'); btn.disabled = true; btn.textContent = 'Έλεγχος…'; $('#lerr').textContent = '';
     const remember = $('#rem').checked;            // διαβάζεται πριν αλλάξει η οθόνη
     try {
-      const keys = await deriveKeys($('#pw').value, S.env.kdf.salt, S.env.kdf.iterations);
-      S.keys = keys; await openData();
+      const keys = await deriveKeys($('#pw').value, f.obj.kdf.salt, f.obj.kdf.iterations);
+      if (!await openData(f,keys)) return;
       if (remember) { try { await saveKeys(keys); } catch (e) {} }
     } catch (e) {
+      if (f.id!==sequence) return;
       S.keys = null; btn.disabled = false; btn.textContent = 'Είσοδος';
       $('#lerr').textContent = e.message === 'badkey' ? 'Λάθος κωδικός.' : 'Τα δεδομένα δεν μπορούν να διαβαστούν.';
     }
@@ -137,15 +227,24 @@ function textOn(hex) {
 const dot = c => `<span class="dot" style="background:${esc(c)}"></span>`;
 /* ονόματα: αλλαγή γραμμής μόνο στα κενά, ποτέ μέσα σε λέξη (π.χ. «Υ/Β.ΤΡΑΝΑΚΟΣ») */
 const nm = n => String(n).split(' ').map(t => `<span class="nw">${esc(t)}</span>`).join(' ');
-const longDate = i => { const d = dateOf(i); return WD_LONG[wdOf(i)] + ' ' + d.getUTCDate() + ' ' + MONTHS_GEN[d.getUTCMonth()] + ' ' + S.data.year; };
+const holiday = i => Array.isArray(S.data.holidays) && S.data.holidays.includes(i);
+const longDate = i => { const d = dateOf(i); return WD_LONG[wdOf(i)] + ' ' + d.getUTCDate() + ' ' + MONTHS_GEN[d.getUTCMonth()] + ' ' + S.data.year + (holiday(i) ? ' · Αργία' : ''); };
 function monthSelect(id) { return `<select class="big" id="${id}">` + MONTHS.map((m, i) => `<option value="${i}"${i === S.month ? ' selected' : ''}>${m} ${S.data.year}</option>`).join('') + '</select>'; }
 
 /* ---------------- καρτέλες ---------------- */
+/* τα υπόλοιπα του έτους είναι προσωρινά μέχρι την ΕΝΗΜΕΡΩΣΗ ΥΠΟΛΟΙΠΩΝ και την επόμενη δημοσίευση */
+const isProvisional = () => !!(S.data && S.data.balances && S.data.balances.provisional);
+function provisionalNote() {
+  if (!isProvisional()) return '';
+  const fy = S.data.balances.fromYear;
+  return `<div class="prov">Προσωρινά υπόλοιπα — μεταφέρθηκαν${fy ? ' από το ' + esc(fy) : ''} πριν από το κλείσιμο του έτους και θα οριστικοποιηθούν με την επόμενη ΕΝΗΜΕΡΩΣΗ ΥΠΟΛΟΙΠΩΝ.</div>`;
+}
 function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
-  const off = S.offline ? '<div class="offline">Χωρίς σύνδεση — εμφανίζεται η τελευταία αποθηκευμένη δημοσίευση.</div>' : '';
+  const off = (S.offline ? '<div class="offline">Χωρίς σύνδεση — εμφανίζεται η τελευταία αποθηκευμένη δημοσίευση.</div>' : '') + provisionalNote();
   show(off + ({ leave:viewLeave, shifts:viewShifts, nights:viewNights, owed:viewOwed })[S.tab]());
   bind();
+
 }
 function viewLeave() {
   const d = S.data, y = d.year, m = S.month;
@@ -156,7 +255,7 @@ function viewLeave() {
     const i = first + dd, who = [];
     d.colleagues.forEach((c, p) => { const code = (d.leave[p][i] || '').trim(); if (code) who.push({ c, code }); });
     const segs = who.map(w => `<div class="seg" style="background:${esc(w.c.color)};color:${textOn(w.c.color)}">${esc(w.code)}</div>`).join('');
-    cells += `<button class="day${who.length ? ' has' : ''}${wdOf(i) >= 5 ? ' we' : ''}${i === S.selDay ? ' sel' : ''}" data-day="${i}" aria-label="${dd + 1}"><span class="num">${dd + 1}</span>${segs}</button>`;
+    cells += `<button class="day${who.length ? ' has' : ''}${wdOf(i) >= 5 || holiday(i) ? ' we' : ''}${i === S.selDay ? ' sel' : ''}" data-day="${i}" aria-label="${dd + 1}"><span class="num">${dd + 1}</span>${segs}</button>`;
   }
   let det = '';
   if (S.selDay != null && dateOf(S.selDay).getUTCMonth() === m) {
@@ -175,7 +274,7 @@ function leaveBalances(people) {
   const rows = people.map((c, i) => `<tr><th scope="row">${i + 1}. ${esc(c.name)}</th>
     <td>${value(c.leaveBalance?.regular)}</td><td>${value(c.leaveBalance?.short)}</td></tr>`).join('');
   return `<div class="card"><table class="balances">
-    <caption>Πραγματικά υπόλοιπα αδειών</caption>
+    <caption>${isProvisional()?'Προσωρινά':'Πραγματικά'} υπόλοιπα αδειών</caption>
     <thead><tr><th scope="col">Συνάδελφοι (${n})</th><th scope="col">Κ</th><th scope="col">Β</th></tr></thead>
     <tbody>${rows}</tbody></table>
     <div class="note">Κ Κανονική άδεια · Β Βραχεία άδεια<br>Υπόλοιπα σε ημέρες</div></div>`;
@@ -194,10 +293,10 @@ const SHIFTS_LAYOUT = 'compact';
 function viewShifts() {
   const d = S.data, n = d.dayCount;
   const ws = S.weekStart, we = ws + 6;
-  const a = dateOf(Math.max(ws, -400)), b = dateOf(we);
+  const a = dateOf(Math.max(ws, 0)), b = dateOf(Math.min(n - 1, we));
   const title = `${a.getUTCDate()} ${MON_SHORT[a.getUTCMonth()]} – ${b.getUTCDate()} ${MON_SHORT[b.getUTCMonth()]} ${S.data.year}`;
   let days = '';
-  for (let k = 0; k < 7; k++) { const i = ws + k, ok = i >= 0 && i < n; days += `<button data-sday="${i}" class="${i === S.selDay ? 'sel' : ''}" ${ok ? '' : 'disabled'}>${WD[k]}<b>${dateOf(i).getUTCDate()}</b></button>`; }
+  for (let k = 0; k < 7; k++) { const i = ws + k, ok = i >= 0 && i < n; days += `<button data-sday="${i}" class="${i === S.selDay ? 'sel' : holiday(i) ? 'holiday' : ''}" ${ok ? '' : 'disabled'}>${WD[k]}<b>${ok ? dateOf(i).getUTCDate() : '–'}</b></button>`; }
   const i = S.selDay, G = { P:[], A:[], N:[], R:[], L:[], AD:[], X:[], none:[] };
   d.colleagues.forEach((c, p) => { const code = (d.shifts[p][i] || '').trim(); G[groupOf(code)].push({ c, code }); });
   const item = (x, badge) => `<li><span>${nm(x.c.name)}</span>${badge ? `<span class="badge">${esc(x.code)}</span>` : ''}</li>`;
@@ -252,16 +351,16 @@ function wire() {
   document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
     S.tab = b.dataset.tab;
     if (S.tab === 'shifts' && S.selDay != null) S.weekStart = S.selDay - wdOf(S.selDay);
-    render(); window.scrollTo(0, 0);
+    document.querySelectorAll('.modal').forEach(x => x.remove()); render(); window.scrollTo(0, 0);
   });
   $('#btnRefresh').onclick = () => start();
   $('#btnLock').onclick = async () => {
     if (!confirm('Να ξεχάσει αυτή η συσκευή τον κωδικό; Θα χρειαστεί να τον πληκτρολογήσετε ξανά.')) return;
-    await forgetKeys(); S.keys = null; S.data = null; start();
+    ++sequence; S.keys=null; S.data=null; $('#yearBox').hidden=true; $('#tabs').hidden=true; show(''); await forgetKeys(); start();
   };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.data) start(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   start();
 }
 if (typeof document !== 'undefined') wire();
-if (typeof module !== 'undefined') module.exports = { deriveKeys, decryptEnvelope, validData };   /* για δοκιμές σε Node */
+if (typeof module !== 'undefined') module.exports = { deriveKeys, decryptEnvelope, validData, defaultYear, FMT, S };   /* για δοκιμές σε Node */
