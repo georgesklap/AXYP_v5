@@ -239,7 +239,7 @@ function textOn(hex) {
   return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#111' : '#fff';
 }
 const dot = c => `<span class="dot" style="background:${esc(c)}"></span>`;
-/* ονόματα: αλλαγή γραμμής μόνο στα κενά, ποτέ μέσα σε λέξη (π.χ. «Υ/Β.ΤΡΑΝΑΚΟΣ») */
+/* ονόματα: αλλαγή γραμμής μόνο στα κενά, ποτέ μέσα σε λέξη (π.χ. «Υ/Β.ΕΠΩΝΥΜΟ») */
 const nm = n => String(n).split(' ').map(t => `<span class="nw">${esc(t)}</span>`).join(' ');
 const holiday = i => Array.isArray(S.data.holidays) && S.data.holidays.includes(i);
 const longDate = i => { const d = dateOf(i); return WD_LONG[wdOf(i)] + ' ' + d.getUTCDate() + ' ' + MONTHS_GEN[d.getUTCMonth()] + ' ' + S.data.year + (holiday(i) ? ' · Αργία' : ''); };
